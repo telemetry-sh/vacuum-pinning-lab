@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="An interactive observability lab for MVCC vacuum pinning, dead tuples, table bloat, and long-lived snapshots.">
+    <title>Vacuum Pinning Lab · telemetry.sh</title>
+    <link rel="stylesheet" href="/styles.css">
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#lab">Skip to the experiment</a>
+
+    <header class="site-header">
+      <a class="wordmark" href="https://telemetry.sh" aria-label="telemetry.sh home">
+        <span class="wordmark-icon" aria-hidden="true"><i></i><i></i><i></i></span>
+        telemetry<span>.sh</span>
+      </a>
+      <nav aria-label="Lab links">
+        <span>labs / database internals</span>
+        <a href="https://github.com/telemetry-sh/vacuum-pinning-lab">source ↗</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="hero-number" aria-hidden="true">067</div>
+        <div class="hero-copy">
+          <p class="overline">an mvcc field experiment</p>
+          <h1>Vacuum ran.<br><em>Nothing got cleaner.</em></h1>
+          <p class="hero-lede">
+            Cleanup capacity is not cleanup permission. One old snapshot can hold the
+            visibility horizon in place while dead rows accumulate, cache efficiency
+            collapses, and every vacuum job reports success.
+          </p>
+        </div>
+        <aside class="hero-note" aria-label="Default diagnosis">
+          <span class="note-pin" aria-hidden="true"></span>
+          <p>default diagnosis</p>
+          <strong id="versions-at-risk">1.97m</strong>
+          <span>row versions pinned<br>behind one snapshot</span>
+          <dl>
+            <div><dt>extra heap</dt><dd id="pinned-bloat">7.50 GB</dd></div>
+            <div><dt>cache coverage</dt><dd id="cache-coverage">42%</dd></div>
+          </dl>
+        </aside>
+      </section>
+
+      <section class="lab" id="lab">
+        <aside class="controls" aria-labelledby="controls-title">
+          <div class="section-heading inverse">
+            <span>01</span>
+            <div>
+              <p>experiment inputs</p>
+              <h2 id="controls-title">Shape the churn</h2>
+            </div>
+            <button type="button" id="reset-button">reset</button>
+          </div>
+
+          <form id="controls-form">
+            <label>
+              <span><b>Write rate</b><output id="write_tps-output">650/s</output></span>
+              <input id="write_tps" name="write_tps" type="range" min="100" max="3000" step="50" value="650">
+              <small>row changes entering MVCC each second</small>
+            </label>
+            <label>
+              <span><b>Updates</b><output id="update_percent-output">72%</output></span>
+              <input id="update_percent" name="update_percent" type="range" min="10" max="95" step="1" value="72">
+              <small>changes that leave an obsolete row version</small>
+            </label>
+            <label>
+              <span><b>Row size</b><output id="row_kb-output">4 KB</output></span>
+              <input id="row_kb" name="row_kb" type="range" min="1" max="24" step="0.5" value="4">
+              <small>heap footprint of each version</small>
+            </label>
+            <label>
+              <span><b>Vacuum capacity</b><output id="vacuum_tuples_per_second-output">650/s</output></span>
+              <input id="vacuum_tuples_per_second" name="vacuum_tuples_per_second" type="range" min="100" max="3000" step="50" value="650">
+              <small>versions the ordinary worker could reclaim</small>
+            </label>
+            <label>
+              <span><b>Snapshot lifetime</b><output id="snapshot_minutes-output">70 min</output></span>
+              <input id="snapshot_minutes" name="snapshot_minutes" type="range" min="5" max="80" step="5" value="70">
+              <small>age of the reporting transaction</small>
+            </label>
+            <label>
+              <span><b>Transaction timeout</b><output id="transaction_timeout_minutes-output">15 min</output></span>
+              <input id="transaction_timeout_minutes" name="transaction_timeout_minutes" type="range" min="2" max="60" step="1" value="15">
+              <small>age budget used by the bounded policy</small>
+            </label>
+            <label>
+              <span><b>Buffer cache</b><output id="buffer_cache_gb-output">4 GB</output></span>
+              <input id="buffer_cache_gb" name="buffer_cache_gb" type="range" min="1" max="16" step="0.5" value="4">
+              <small>memory available to the hot heap</small>
+            </label>
+          </form>
+
+          <div class="horizon-card">
+            <p>cleanup horizon</p>
+            <div class="horizon-track">
+              <span>now</span>
+              <i aria-hidden="true"></i>
+              <span>oldest snapshot</span>
+            </div>
+            <code>vacuum cannot cross ← xmin</code>
+          </div>
+        </aside>
+
+        <div class="workspace">
+          <div class="section-heading">
+            <span>02</span>
+            <div>
+              <p>same database · four responses</p>
+              <h2>Capacity versus eligibility</h2>
+            </div>
+            <output id="simulation-status" role="status">model ready</output>
+          </div>
+
+          <div class="strategy-grid" id="strategy-grid" aria-live="polite"></div>
+
+          <section class="chart-panel" aria-labelledby="chart-title">
+            <div class="chart-heading">
+              <div>
+                <p>90-minute incident timeline</p>
+                <h3 id="chart-title">Dead row versions</h3>
+              </div>
+              <div class="tabs" role="tablist" aria-label="Chart metric">
+                <button type="button" role="tab" aria-selected="true" data-metric="dead_tuples">dead rows</button>
+                <button type="button" role="tab" aria-selected="false" data-metric="table_gb">table size</button>
+                <button type="button" role="tab" aria-selected="false" data-metric="read_p99_ms">read p99</button>
+                <button type="button" role="tab" aria-selected="false" data-metric="cache_hit_percent">cache hit</button>
+              </div>
+            </div>
+            <div class="chart-scroll">
+              <svg id="timeline-chart" viewBox="0 0 920 360" role="img" aria-labelledby="chart-title chart-description"></svg>
+            </div>
+            <p id="chart-description" class="sr-only">A timeline comparing dead rows, table size, latency, or cache hit rate across four vacuum policies.</p>
+            <div id="chart-legend" class="chart-legend"></div>
+          </section>
+
+          <section class="evidence" aria-label="Default pinned snapshot evidence">
+            <article>
+              <p>vacuum runs</p>
+              <strong id="vacuum-runs">91</strong>
+              <span>jobs report completion</span>
+            </article>
+            <article>
+              <p>rows reclaimed</p>
+              <strong id="reclaim-percent">—</strong>
+              <span>capacity is mostly ineligible</span>
+            </article>
+            <article>
+              <p>oldest transaction</p>
+              <strong id="oldest-snapshot">—</strong>
+              <span>the blocking dimension</span>
+            </article>
+            <article>
+              <p>read p99</p>
+              <strong id="read-p99">—</strong>
+              <span>cache dilution reaches users</span>
+            </article>
+          </section>
+        </div>
+      </section>
+
+      <section class="lesson">
+        <div class="lesson-title">
+          <p class="overline">the investigation</p>
+          <h2>Follow the horizon,<br>not the worker.</h2>
+        </div>
+        <div class="signal-list">
+          <article>
+            <span>01 / application</span>
+            <h3>Find the owner</h3>
+            <p>Group transaction age by workload, route, deployment, and session identity. The oldest one—not the busiest one—sets the boundary.</p>
+            <code>max(db.transaction.age) by service</code>
+          </article>
+          <article>
+            <span>02 / database</span>
+            <h3>Separate work from progress</h3>
+            <p>Align vacuum scans with tuples removed. More scans and flat reclamation means eligibility, not capacity, is blocked.</p>
+            <code>rows.removed / rows.scanned</code>
+          </article>
+          <article>
+            <span>03 / storage</span>
+            <h3>Measure the retained mass</h3>
+            <p>Dead tuples and relation bytes show the cost that a normal query-throughput graph leaves out.</p>
+            <code>dead.rows + relation.bytes</code>
+          </article>
+          <article>
+            <span>04 / users</span>
+            <h3>Close the causal chain</h3>
+            <p>Correlate cache hit and read p99 with the pinned interval before blaming traffic or adding database workers.</p>
+            <code>cache.hit ↘ · read.p99 ↗</code>
+          </article>
+        </div>
+        <a class="cta" href="https://telemetry.sh"><span>Investigate across every layer</span><b>Open telemetry.sh →</b></a>
+      </section>
+    </main>
+
+    <footer>
+      <span>vacuum-pinning-lab</span>
+      <span>synthetic · deterministic · credential-free</span>
+      <span>implemented in V</span>
+    </footer>
+
+    <template id="strategy-template">
+      <article class="strategy-card">
+        <div class="strategy-state"><i aria-hidden="true"></i><span></span></div>
+        <h3></h3>
+        <p class="strategy-copy"></p>
+        <dl>
+          <div><dt>dead rows</dt><dd data-field="final_dead_tuples"></dd></div>
+          <div><dt>max heap</dt><dd data-field="max_table_gb"></dd></div>
+          <div><dt>reclaimed</dt><dd data-field="reclaim_percent"></dd></div>
+        </dl>
+        <p class="strategy-note"></p>
+      </article>
+    </template>
+  </body>
+</html>
