@@ -12,11 +12,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: vlang/setup-v@v1.7
-        with:
-          stable: true
-      - name: Run checks
-        run: make check
+      - name: Run checks with the upstream V image
+        run: |
+          docker run --rm --entrypoint sh \
+            --volume "$PWD:/work" --workdir /work \
+            thevlang/vlang:alpine \
+            -lc 'apk add --no-cache curl jq make nodejs >/dev/null && make check'
 
   container:
     runs-on: ubuntu-latest
