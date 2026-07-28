@@ -35,7 +35,7 @@ done
 
 host_port=$(docker port "$container_name" 8080/tcp | sed 's/.*://')
 curl --silent --fail "http://127.0.0.1:$host_port/health" \
-  | grep --quiet '^ok$'
+  | grep -q '^ok$'
 curl --silent --fail "http://127.0.0.1:$host_port/api/simulate" \
   | jq --exit-status '.diagnostic.pinned_versions_at_risk > 1900000' >/dev/null
 

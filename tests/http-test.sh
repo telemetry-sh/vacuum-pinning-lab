@@ -22,7 +22,7 @@ server_pid=$!
 
 attempt=0
 until curl --silent --fail "http://127.0.0.1:$port_number/health" \
-  | grep --quiet '^ok$'; do
+  | grep -q '^ok$'; do
   attempt=$((attempt + 1))
   if [ "$attempt" -ge 40 ]; then
     cat "$test_dir/server.log"
@@ -32,9 +32,9 @@ until curl --silent --fail "http://127.0.0.1:$port_number/health" \
 done
 
 curl --silent --fail "http://127.0.0.1:$port_number/" \
-  | grep --quiet 'Vacuum Pinning Lab'
+  | grep -q 'Vacuum Pinning Lab'
 curl --silent --fail "http://127.0.0.1:$port_number/styles.css" \
-  | grep --quiet -- '--aubergine:'
+  | grep -q -- '--aubergine:'
 curl --silent --fail \
   "http://127.0.0.1:$port_number/api/simulate?write_tps=1800&snapshot_minutes=45&transaction_timeout_minutes=8" \
   | jq --exit-status \
@@ -45,9 +45,9 @@ curl --silent --fail \
 
 curl --silent --dump-header "$test_dir/headers" --output /dev/null \
   "http://127.0.0.1:$port_number/"
-grep -i --quiet '^Content-Security-Policy:' "$test_dir/headers"
-grep -i --quiet '^X-Content-Type-Options: nosniff' "$test_dir/headers"
-grep -i --quiet '^X-Frame-Options: DENY' "$test_dir/headers"
+grep -iq '^Content-Security-Policy:' "$test_dir/headers"
+grep -iq '^X-Content-Type-Options: nosniff' "$test_dir/headers"
+grep -iq '^X-Frame-Options: DENY' "$test_dir/headers"
 
 not_found_status=$(curl --silent --output /dev/null --write-out '%{http_code}' \
   "http://127.0.0.1:$port_number/missing")
@@ -58,7 +58,7 @@ method_status=$(curl --silent --request POST --dump-header "$method_headers" \
   --output /dev/null --write-out '%{http_code}' \
   "http://127.0.0.1:$port_number/api/simulate")
 [ "$method_status" = "405" ]
-grep -i --quiet '^Allow: GET' "$method_headers"
+grep -iq '^Allow: GET' "$method_headers"
 
 PORT="$port_number" "$repo_dir/build/vacuum-pinning-lab" --healthcheck
 echo "HTTP integration checks passed"
